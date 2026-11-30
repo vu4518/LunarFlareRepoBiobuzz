@@ -218,6 +218,7 @@ public class TeleOp1 extends LinearOpMode {
         double turretAngle;
         double totalEncoderMovement = initialElcAngle;
         double targetTurretAngle = -30;
+        int turretRouteDirection = 0;
         double turretSpeed = 0;
         double xcoords = 0;
         double ycoords = 0;
@@ -226,7 +227,7 @@ public class TeleOp1 extends LinearOpMode {
         double targetHiveY = 72;
         boolean previousLeftTrigger2 = false;
         ElapsedTime sequenceTimer = new ElapsedTime();
-        final double SEQUENCE_SPINUP_DELAY = 0.5;
+        final double SEQUENCE_SPINUP_DELAY = 0.2;
         final double SEQUENCE_DURATION = 2.25+SEQUENCE_SPINUP_DELAY;
         final double FLYWHEEL_BOOST_DELAY = 0.7+SEQUENCE_SPINUP_DELAY;
         final double boostMultiplier = 4.0;
@@ -552,26 +553,70 @@ public class TeleOp1 extends LinearOpMode {
                 targetHiveX = hiveX[1];
                 targetHiveY = hiveY[1];
             }
-            targetTurretAngle = calculateTurretAngle(xcoords,ycoords,heading,targetHiveX,targetHiveY);
+            targetTurretAngle = calculateTurretAngle(
+                    xcoords, ycoords, heading, targetHiveX, targetHiveY
+            );
 
-            //goofy ass math but its just to slow down as you get closer to the target
-            double turretError = targetTurretAngle - turretAngle;
+// Normalize current angle for determining its region
+            double wrappedTurretAngle =
+                    ((turretAngle + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
 
-            while (turretError > 180) {
-                turretError -= 360;
+// Select a route only when no special route is currently active
+            if (turretRouteDirection == 0) {
+
+                if (wrappedTurretAngle > 90 && targetTurretAngle < -90) {
+                    turretRouteDirection = -1;
+                }
+                else if (wrappedTurretAngle < -90 && targetTurretAngle > 90) {
+                    turretRouteDirection = 1;
+                }
             }
 
-            while (turretError <= -180) {
-                turretError += 360;
+            double adjustedTargetAngle;
+
+// Forced negative rotation
+            if (turretRouteDirection == -1) {
+
+                double rotations = Math.floor(
+                        (turretAngle - targetTurretAngle) / 360.0
+                );
+
+                adjustedTargetAngle = targetTurretAngle + rotations * 360.0;
             }
 
-            turretSpeed = Math.max(0.1, Math.min(1.0,
-                    Math.abs(turretError) / 60.0));
+// Forced positive rotation
+            else if (turretRouteDirection == 1) {
 
-            if (Math.abs(turretError) >= 1.5) {
-                turret.setPower(Math.signum(turretError) * turretSpeed);
-            } else {
+                double rotations = Math.ceil(
+                        (turretAngle - targetTurretAngle) / 360.0
+                );
+
+                adjustedTargetAngle = targetTurretAngle + rotations * 360.0;
+            }
+
+// Normal shortest-path behavior
+            else {
+
+                double rotations = Math.round(
+                        (turretAngle - targetTurretAngle) / 360.0
+                );
+
+                adjustedTargetAngle = targetTurretAngle + rotations * 360.0;
+            }
+
+            double turretError = adjustedTargetAngle - turretAngle;
+
+// Release the route lock once the target is reached
+            if (Math.abs(turretError) < 1.5) {
+                turretRouteDirection = 0;
                 turret.setPower(0);
+            }
+            else {
+
+                turretSpeed = Math.max(0.1, Math.min(1.0,
+                        Math.abs(turretError) / 60.0));
+
+                turret.setPower(Math.signum(turretError) * turretSpeed);
             }
             //flywheel.setVelocity(6000*flywheelcpr/60);
 
@@ -668,6 +713,7 @@ public class TeleOp1 extends LinearOpMode {
 
         // Convert to robot-relative angle
         double turretAngle = bearing - robotHeading;
+
 
         // Keep angle between -180 and +180
         while (turretAngle > 180) {
