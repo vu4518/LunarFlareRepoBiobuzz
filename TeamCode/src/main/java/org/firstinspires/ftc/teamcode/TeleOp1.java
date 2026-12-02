@@ -53,9 +53,9 @@ public class TeleOp1 extends LinearOpMode {
     // ARM SETTINGS
     private static final double ARM_REFERENCE_POSITION = 0.5;
     private static final double ARM_SERVO_RANGE = 360.0;
-    private static final double ARM_START_ANGLE = 72.0;
+    private static final double ARM_START_ANGLE = 75.0;
     private static final double ARM_MAX_CCW_ANGLE = ARM_START_ANGLE;
-    private static final double ARM_SPEED = 45.0;
+    private static final double ARM_SPEED = 90.0;
 
     // Intake activates after 30% of the arm's clockwise travel.
     private static final double ARM_ACTIVATION_PERCENT = 0.30;
@@ -90,7 +90,7 @@ public class TeleOp1 extends LinearOpMode {
 
     private ElapsedTime rampTimer = new ElapsedTime();
     static  TreeMap<Double, Double> SHOT_TABLE = new TreeMap<>();
-    static double shotMultiplier = 0.86;
+    static double shotMultiplier = 0.90;
 
     @Override
     public void runOpMode() {
@@ -227,11 +227,17 @@ public class TeleOp1 extends LinearOpMode {
         double targetHiveY = 72;
         boolean previousLeftTrigger2 = false;
         ElapsedTime sequenceTimer = new ElapsedTime();
-        final double SEQUENCE_SPINUP_DELAY = 0.2;
+        final double SEQUENCE_SPINUP_DELAY = 0.7;
         final double SEQUENCE_DURATION = 2.25+SEQUENCE_SPINUP_DELAY;
         final double FLYWHEEL_BOOST_DELAY = 0.7+SEQUENCE_SPINUP_DELAY;
         final double boostMultiplier = 4.0;
+        //button states for deployable ramp
+        boolean previousA1 = false;
+        boolean rampDeployed = false;
+        double intakePower = 0;
+
         while (opModeIsActive()) {
+
             //Odometry stuff
             pinpoint.update();
             xcoords = pinpoint.getPosX(DistanceUnit.INCH)+startX;
@@ -303,8 +309,8 @@ public class TeleOp1 extends LinearOpMode {
             // DRIVER 1 - INTAKE AND TRANSFER
             // =====================================
 
-            boolean rightTrigger1 = gamepad1.right_trigger > 0.5;
-            boolean leftTrigger1 = gamepad1.left_trigger > 0.5;
+            boolean rightTrigger1 = gamepad2.right_bumper;
+            boolean leftTrigger1 = gamepad2.left_bumper;
 
             if (rightTrigger1 && !previousRightTrigger1) {
 
@@ -396,55 +402,21 @@ public class TeleOp1 extends LinearOpMode {
             // DRIVER 2 - DEPLOYABLE RAMP
             // =====================================
 
-            boolean rampClockwise = gamepad2.right_bumper;
-            boolean rampCounterClockwise = gamepad2.left_bumper;
+            boolean aButton1 = gamepad1.a;
 
-            if (rampClockwise && !rampCounterClockwise) {
-                rampAngle += RAMP_SPEED * elapsedTime;
-            } else if (rampCounterClockwise && !rampClockwise) {
-                rampAngle -= RAMP_SPEED * elapsedTime;
+            if (aButton1 && !previousA1) {
+                rampDeployed = !rampDeployed;
             }
 
-            rampAngle = Math.min(1.0,Math.max(
-                    0.0,
-                    Math.min(RAMP_MAX_ANGLE, rampAngle)
-            ));
+            previousA1 = aButton1;
+
+            rampAngle = rampDeployed ? 56.5 : 0.0;
 
             double rampPosition = rampAngle / SERVO_MAX_ANGLE;
             ramp.setPosition(rampPosition);
 
 
-            // =====================================
-            // DRIVER 2 - AUTOMATIC ARM SERVO
-            // =====================================
 
-            if (sequenceOn) {
-
-                // Wait for intake and transfer to spin up before opening the arm.
-                if (sequenceTimer.seconds() >= SEQUENCE_SPINUP_DELAY && armAngle < 0.0) {
-                    armAngle = Math.min(0.0, armAngle + ARM_SPEED * elapsedTime);
-                }
-
-            } else {
-
-                // Return to original starting position.
-                if (armAngle > -ARM_START_ANGLE) {
-                    armAngle = Math.max(-ARM_START_ANGLE, armAngle - ARM_SPEED * elapsedTime);
-                }
-            }
-            // Keep arm within its limits.
-            armAngle = Math.max(
-                    -ARM_MAX_CCW_ANGLE,
-                    Math.min(-1.0, armAngle)
-            );
-
-            double armPosition = Math.min(1.0, Math.max(
-                    0.0,
-                    ARM_REFERENCE_POSITION +
-                            (armAngle / ARM_SERVO_RANGE)
-            ));
-
-            arm.setPosition(armPosition);
 
 
             // =====================================
@@ -457,13 +429,13 @@ public class TeleOp1 extends LinearOpMode {
             boolean automaticIntakeOn = sequenceOn;
 
             // Driver 1 has priority over automatic intake.
-            double intakePower;
+
 
             if (sequenceOn && driver1IntakeOverride) {
 
-                if (intakeMode == 1) {
+                if (sequenceTimer.seconds() >= SEQUENCE_SPINUP_DELAY&intakeMode == 1) {
                     intakePower = 1.0;
-                } else if (intakeMode == -1) {
+                } else if (sequenceTimer.seconds() >= SEQUENCE_SPINUP_DELAY&intakeMode == -1) {
                     intakePower = -1.0;
                 } else {
                     intakePower = 0.0;
@@ -474,8 +446,9 @@ public class TeleOp1 extends LinearOpMode {
                 intakePower = 1.0;
 
             } else if (sequenceOn) {
-
-                intakePower = 0.0;
+                if(sequenceTimer.seconds() >= SEQUENCE_SPINUP_DELAY){
+                    intakePower = 0.0;
+                }
 
             } else if (driver1IntakeOverride) {
 
@@ -491,12 +464,15 @@ public class TeleOp1 extends LinearOpMode {
 
                 intakePower = 0.0;
             }
-
             intake.setPower(intakePower);
             if (Math.abs(transfer.getPower())>=0.1&Math.abs(transfer.getCurrent(CurrentUnit.AMPS))>=3&sequenceOn){
                 transfer.setPower(0);
             }else{
-                transfer.setPower(intakePower);
+                if (sequenceOn){
+                    transfer.setPower(intakePower);
+                }else{
+                    transfer.setPower(intakePower*0.5);
+                }
 
             }
 
@@ -522,7 +498,42 @@ public class TeleOp1 extends LinearOpMode {
 
             flywheel.setVelocity(flywheelvelocitytps);
 
+            // =====================================
+            // DRIVER 2 - AUTOMATIC ARM SERVO
+            // =====================================
 
+            activationAngle =
+                    -ARM_START_ANGLE * (1.0 - ARM_ACTIVATION_PERCENT);
+
+// Open the gate whenever the intake is reversing.
+            if (intakePower < 0) {
+                armAngle = 9.0;
+            } else if (sequenceOn) {
+
+                if ( armAngle < 0.0) {
+                    armAngle = Math.min(9.0, armAngle + ARM_SPEED * elapsedTime);
+                }
+
+            } else {
+
+                // Return to original starting position.
+                if (armAngle > -ARM_START_ANGLE) {
+                    armAngle = Math.max(-ARM_START_ANGLE, armAngle - ARM_SPEED * elapsedTime);
+                }
+            }
+
+// Keep arm within its limits.
+            armAngle = Math.max(
+                    -ARM_MAX_CCW_ANGLE,
+                    Math.min(0.0, armAngle)
+            );
+
+            double armPosition = Math.min(1.0, Math.max(
+                    0.0,
+                    ARM_REFERENCE_POSITION + (armAngle / ARM_SERVO_RANGE)
+            ));
+
+            arm.setPosition(armPosition);
             // =====================================
             // ELC ABSOLUTE ENCODER
             // =====================================
