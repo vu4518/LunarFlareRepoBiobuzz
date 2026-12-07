@@ -2,13 +2,11 @@ package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
-import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
-import com.qualcomm.robotcore.hardware.AnalogInput;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -17,8 +15,6 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
 
 @TeleOp(name = "TeleOp1", group = "Linear Opmode")
-
-
 public class TeleOp1 extends LinearOpMode {
 
     GoBildaPinpointDriver pinpoint;
@@ -32,7 +28,6 @@ public class TeleOp1 extends LinearOpMode {
     private DcMotorEx transfer;
     private DcMotorEx flywheel;
     private DcMotor turret;
-    private AnalogInput elc;
     private Servo ramp;
     private Servo arm;
 
@@ -44,11 +39,13 @@ public class TeleOp1 extends LinearOpMode {
     private static final double SERVO_MAX_ANGLE = 180.0;
     private static final double RAMP_SPEED = 45.0;
 
-    //shut the fuck up chat gpt.
-
-    // Turret joystick speed is limited to 25% power.
-    private static final double TURRET_POWER = 0.25;
-    private static final double TURRET_DEADZONE = 0.08;
+    private static final double ELC_COUNTS_PER_REVOLUTION = 4000.0;
+    private static final double ELC_REVOLUTIONS_PER_TURRET_REVOLUTION = 2.75;
+    // The external gear mesh reverses direction. Verify the count sign in INIT.
+    private static final double ELC_DIRECTION = 1.0;
+    private static final double TURRET_MAX_POWER = 0.7;
+    private static final double TURRET_MIN_ANGLE = -100.0;
+    private static final double TURRET_MAX_ANGLE = 270.0;
 
     // ARM SETTINGS
     private static final double ARM_REFERENCE_POSITION = 0.5;
@@ -56,8 +53,9 @@ public class TeleOp1 extends LinearOpMode {
     private static final double ARM_START_ANGLE = 75.0;
     private static final double ARM_MAX_CCW_ANGLE = ARM_START_ANGLE;
     private static final double ARM_SPEED = 90.0;
+    private static final double ARM_OPEN_ANGLE = 0.0;
+    private static final double ARM_OPEN_SETTLE_SECONDS = 0.05;
 
-    // Intake activates after 30% of the arm's clockwise travel.
     private static final double ARM_ACTIVATION_PERCENT = 0.30;
 
     private double driveSpeed = NORMAL_SPEED;
@@ -66,13 +64,7 @@ public class TeleOp1 extends LinearOpMode {
     private int intakeMode = 0;
     private boolean driver1IntakeOverride = false;
 
-    // Driver 2 automatic sequence
     private boolean sequenceOn = false;
-
-    // Driver 2 LT toggles passive flywheel revving.
-
-
-
 
     private boolean previousDpadUp2 = false;
     private boolean previousDpadDown2 = false;
@@ -89,23 +81,22 @@ public class TeleOp1 extends LinearOpMode {
     private double armAngle = -ARM_START_ANGLE;
 
     private ElapsedTime rampTimer = new ElapsedTime();
-    static  TreeMap<Double, Double> SHOT_TABLE = new TreeMap<>();
-    static double shotMultiplier = 0.90;
+    static TreeMap<Double, Double> SHOT_TABLE = new TreeMap<>();
+    static double shotMultiplier = 0.82;
 
     @Override
     public void runOpMode() {
-        //all important coordinates
-        double startX = 36;
-        double startY = 12;
+        double startX = 8;
+        double startY = 10;
         double startHeading = 0;
-        double[] hiveX = {60,66};
+        double[] hiveX = {60, 60};
         double[] hiveY = {54, 90};
-        SHOT_TABLE.put(18.0, 1800.0);
-        SHOT_TABLE.put(24.0, 1820.0);
-        SHOT_TABLE.put(30.0, 1850.0);
-        SHOT_TABLE.put(36.0, 1895.0);
-        SHOT_TABLE.put(39.0, 1920.0);
-        SHOT_TABLE.put(45.0, 1970.0);
+        SHOT_TABLE.put(18.0, 1840.0);
+        SHOT_TABLE.put(24.0, 1860.0);
+        SHOT_TABLE.put(30.0, 1900.0);
+        SHOT_TABLE.put(36.0, 1910.0);
+        SHOT_TABLE.put(39.0, 1930.0);
+        SHOT_TABLE.put(45.0, 1960.0);
         SHOT_TABLE.put(54.0, 2000.0);
         SHOT_TABLE.put(60.0, 2090.0);
 
@@ -113,13 +104,12 @@ public class TeleOp1 extends LinearOpMode {
         leftBackDrive = hardwareMap.get(DcMotorEx.class, "left_back_drive");
         rightFrontDrive = hardwareMap.get(DcMotorEx.class, "right_front_drive");
         rightBackDrive = hardwareMap.get(DcMotorEx.class, "right_back_drive");
-        elc = hardwareMap.get(AnalogInput.class, "elc");
 
         intake = hardwareMap.get(DcMotorEx.class, "intake");
         transfer = hardwareMap.get(DcMotorEx.class, "transfer");
         flywheel = hardwareMap.get(DcMotorEx.class, "flywheel");
 
-        // Read the configured motor's encoder specifications for TPS and RPM.
+        // Plug the ELC's quadrature output into the encoder port paired with this motor.
         turret = hardwareMap.get(DcMotor.class, "turret");
 
         ramp = hardwareMap.get(Servo.class, "ramp");
@@ -135,17 +125,14 @@ public class TeleOp1 extends LinearOpMode {
         intake.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
 
         // Mechanism motor directions
-        transfer.setDirection(DcMotor.Direction.FORWARD);
-        flywheel.setDirection(DcMotor.Direction.REVERSE);
-        intake.setDirection(DcMotor.Direction.REVERSE);
+        transfer.setDirection(DcMotor.Direction.REVERSE);
+        flywheel.setDirection(DcMotor.Direction.FORWARD);
+        intake.setDirection(DcMotor.Direction.FORWARD);
         turret.setDirection(DcMotor.Direction.REVERSE);
+        turret.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
 
-        pinpoint = hardwareMap.get(
-                GoBildaPinpointDriver.class, "pinpoint"
-        );
-        //pinpoint stuff
+        pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");
         // Temporary zero offsets.
-        // We will replace these with measured offsets.
         pinpoint.setOffsets(0, 0, DistanceUnit.MM);
 
         pinpoint.setEncoderResolution(
@@ -162,7 +149,7 @@ public class TeleOp1 extends LinearOpMode {
         telemetry.addLine("Pinpoint initialized!");
         telemetry.update();
 
-        // Brake motors when no power is applied
+        // Brake motors when no power is applied.
         leftFrontDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         leftBackDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         rightFrontDrive.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
@@ -172,30 +159,29 @@ public class TeleOp1 extends LinearOpMode {
         transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         flywheel.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.BRAKE);
         turret.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        //intializing all flywheel variables (because chat gpts method is lowkeygay)
+
+        // Initialize flywheel variables.
         double flywheelcpr = 28.0;
         double flywheelinputrpm = 2000;
         double flywheeltargetrpm = 0;
         boolean flywheelon = false;
-        double flywheelvelocitytps = flywheeltargetrpm*flywheelcpr/60;
-        double flywheelactualrpm = (flywheel.getVelocity()*60)/flywheelcpr;
+        double flywheelvelocitytps = flywheeltargetrpm * flywheelcpr / 60;
+        double flywheelactualrpm = (flywheel.getVelocity() * 60) / flywheelcpr;
         double flywheelrpmchange = 0;
         double calculatedRpm = 0;
 
-        // Initialize ramp
+        // Initialize ramp.
         rampAngle = 0.0;
         ramp.setPosition(0.0);
 
-        // Initialize arm at 60 degrees counterclockwise
+        // Initialize arm.
         armAngle = -ARM_START_ANGLE;
 
         double initialArmPosition = Math.min(1.0,
-                ARM_REFERENCE_POSITION +
-                        (armAngle / ARM_SERVO_RANGE));
+                ARM_REFERENCE_POSITION + (armAngle / ARM_SERVO_RANGE));
 
         arm.setPosition(initialArmPosition);
 
-        // Keep the flywheel OFF until Driver 2 presses LT.
         flywheelon = false;
         flywheel.setVelocity(0.0);
 
@@ -205,21 +191,28 @@ public class TeleOp1 extends LinearOpMode {
         telemetry.addData("Arm Position", initialArmPosition);
         telemetry.addData("Sequence", "OFF");
         telemetry.addData("Flywheel", "OFF");
-        telemetry.addData("Flywheel Target RPM ",
-                flywheeltargetrpm);
-        telemetry.addData("Turret", "Ready");
+        telemetry.addData("Flywheel Target RPM ", flywheeltargetrpm);
+        telemetry.addData("Turret", "Point forward before START");
         telemetry.update();
 
+        final int initElcTicks = readElcTicks();
+        while (opModeInInit()) {
+            int elcTicks = readElcTicks() - initElcTicks;
+            telemetry.addData("ELC ticks since INIT", elcTicks);
+            telemetry.addData("Turret movement since INIT", "%.2f deg", turretDegrees(elcTicks));
+            telemetry.addLine("Point turret forward before START");
+            telemetry.update();
+            sleep(50);
+        }
+
         waitForStart();
+        if (isStopRequested()) {
+            return;
+        }
 
         rampTimer.reset();
-        double initialElcVoltage = elc.getVoltage();
-        double initialElcAngle = (initialElcVoltage / 3.3) * 360.0;
-        double turretAngle;
-        double totalEncoderMovement = initialElcAngle;
-        double targetTurretAngle = -30;
-        int turretRouteDirection = 0;
-        double turretSpeed = 0;
+        // Quadrature is relative. Treat the physical starting position as 0 degrees.
+        final int initialElcTicks = readElcTicks();
         double xcoords = 0;
         double ycoords = 0;
         double heading = 0;
@@ -227,22 +220,28 @@ public class TeleOp1 extends LinearOpMode {
         double targetHiveY = 72;
         boolean previousLeftTrigger2 = false;
         ElapsedTime sequenceTimer = new ElapsedTime();
-        final double SEQUENCE_SPINUP_DELAY = 0.7;
-        final double SEQUENCE_DURATION = 2.25+SEQUENCE_SPINUP_DELAY;
-        final double FLYWHEEL_BOOST_DELAY = 0.7+SEQUENCE_SPINUP_DELAY;
-        final double boostMultiplier = 4.0;
-        //button states for deployable ramp
+        final double SEQUENCE_DURATION = 2.25;
+        ElapsedTime armOpenTimer = new ElapsedTime();
+
+        // Button states for deployable ramp.
         boolean previousA1 = false;
+        boolean previousA2 = false;
         boolean rampDeployed = false;
-        double intakePower = 0;
 
         while (opModeIsActive()) {
 
-            //Odometry stuff
+            // Odometry
+            if (gamepad1.b && !previousA2) {
+                pinpoint.resetPosAndIMU();
+            }
+
+            previousA2 = gamepad1.a;
+
             pinpoint.update();
-            xcoords = pinpoint.getPosX(DistanceUnit.INCH)+startX;
-            ycoords = pinpoint.getPosY(DistanceUnit.INCH)+startY;
-            heading = -pinpoint.getHeading(AngleUnit.DEGREES)+startHeading;
+            xcoords = pinpoint.getPosX(DistanceUnit.INCH) + startX;
+            ycoords = pinpoint.getPosY(DistanceUnit.INCH) + startY;
+            heading = -pinpoint.getHeading(AngleUnit.DEGREES) + startHeading;
+
             // =====================================
             // DRIVER 1 - DRIVE CONTROLS
             // =====================================
@@ -257,63 +256,45 @@ public class TeleOp1 extends LinearOpMode {
             if (gamepad1.left_bumper) {
                 speed = 0.50;
             }
+
             double leftFrontPower = axial + lateral + yaw;
-
             double rightFrontPower = axial - lateral - yaw;
-
             double leftBackPower = axial - lateral + yaw;
-
             double rightBackPower = axial + lateral - yaw;
 
-            // Normalize so no wheel goes above 1.0
-
+            // Normalize so no wheel goes above 1.0.
             double max = Math.max(
-
                     Math.abs(leftFrontPower),
-
                     Math.abs(rightFrontPower)
-
             );
-
             max = Math.max(max, Math.abs(leftBackPower));
-
             max = Math.max(max, Math.abs(rightBackPower));
 
             if (max > 1.0) {
-
                 leftFrontPower /= max;
-
                 rightFrontPower /= max;
-
                 leftBackPower /= max;
-
                 rightBackPower /= max;
-
             }
+
             leftFrontPower *= speed;
-
             rightFrontPower *= speed;
-
             leftBackPower *= speed;
-
             rightBackPower *= speed;
+
             leftFrontDrive.setPower(leftFrontPower);
-
             rightFrontDrive.setPower(rightFrontPower);
-
             leftBackDrive.setPower(leftBackPower);
-
             rightBackDrive.setPower(rightBackPower);
 
             // =====================================
-            // DRIVER 1 - INTAKE AND TRANSFER
+            // INTAKE AND TRANSFER CONTROLS
             // =====================================
 
-            boolean rightTrigger1 = gamepad2.right_bumper;
-            boolean leftTrigger1 = gamepad2.left_bumper;
+            boolean rightTrigger1 = gamepad1.right_bumper;
+            boolean leftTrigger1 = gamepad1.left_bumper;
 
             if (rightTrigger1 && !previousRightTrigger1) {
-
                 driver1IntakeOverride = true;
 
                 if (intakeMode == 1) {
@@ -324,7 +305,6 @@ public class TeleOp1 extends LinearOpMode {
             }
 
             if (leftTrigger1 && !previousLeftTrigger1) {
-
                 driver1IntakeOverride = true;
 
                 if (intakeMode == -1) {
@@ -337,48 +317,45 @@ public class TeleOp1 extends LinearOpMode {
             previousRightTrigger1 = rightTrigger1;
             previousLeftTrigger1 = leftTrigger1;
 
-
             // =====================================
-            // DRIVER 2 - FLYWHEEL SPEED
+            // FLYWHEEL SPEED CONTROLS
             // =====================================
 
-            boolean dpadUp2 = gamepad2.dpad_up;
-            boolean dpadDown2 = gamepad2.dpad_down;
-            if (dpadUp2&flywheelrpmchange<5) {
-                flywheelrpmchange+=2;
+            boolean dpadUp2 = gamepad1.dpad_up;
+            boolean dpadDown2 = gamepad1.dpad_down;
+            if (dpadUp2 & flywheelrpmchange < 5) {
+                flywheelrpmchange += 2;
             }
 
-            if (dpadDown2&flywheelrpmchange>-5) {
-                flywheelrpmchange-=2;
+            if (dpadDown2 & flywheelrpmchange > -5) {
+                flywheelrpmchange -= 2;
             }
-            if (flywheelrpmchange>=5&flywheelinputrpm<6000){
-                flywheelinputrpm+=5;
+            if (flywheelrpmchange >= 5 & flywheelinputrpm < 6000) {
+                flywheelinputrpm += 5;
                 flywheelrpmchange = 0;
             }
-            if (flywheelrpmchange<=-5&flywheelinputrpm>1500){
-                flywheelinputrpm-=5;
+            if (flywheelrpmchange <= -5 & flywheelinputrpm > 1500) {
+                flywheelinputrpm -= 5;
                 flywheelrpmchange = 0;
             }
 
-
             // =====================================
-            // DRIVER 2 - AUTOMATIC SEQUENCE
+            // AUTOMATIC SEQUENCE
             // =====================================
 
-            boolean rightTrigger2 = gamepad2.right_trigger > 0.5;
+            boolean rightTrigger2 = gamepad1.right_trigger > 0.5;
 
             if (rightTrigger2 && !previousRightTrigger2 && !sequenceOn) {
-
                 sequenceOn = true;
                 sequenceTimer.reset();
 
-                // Reset manual intake override when sequence starts
+                // Reset manual intake override when sequence starts.
                 driver1IntakeOverride = false;
                 intakeMode = 0;
             }
             previousRightTrigger2 = rightTrigger2;
 
-            boolean leftTrigger2 = gamepad2.left_trigger > 0.5;
+            boolean leftTrigger2 = gamepad1.left_trigger > 0.5;
 
             if (leftTrigger2 && !previousLeftTrigger2) {
                 flywheelon = !flywheelon;
@@ -397,9 +374,8 @@ public class TeleOp1 extends LinearOpMode {
             double elapsedTime = rampTimer.seconds();
             rampTimer.reset();
 
-
             // =====================================
-            // DRIVER 2 - DEPLOYABLE RAMP
+            // DEPLOYABLE RAMP
             // =====================================
 
             boolean aButton1 = gamepad1.a;
@@ -410,84 +386,64 @@ public class TeleOp1 extends LinearOpMode {
 
             previousA1 = aButton1;
 
-            rampAngle = rampDeployed ? 56.5 : 0.0;
+            rampAngle = rampDeployed ? 54.5 : 0.0;
 
             double rampPosition = rampAngle / SERVO_MAX_ANGLE;
             ramp.setPosition(rampPosition);
 
-
-
-
-
             // =====================================
-            // AUTOMATIC INTAKE AND FLYWHEEL
+            // AUTOMATIC INTAKE
             // =====================================
 
-            double activationAngle =
-                    -ARM_START_ANGLE * (1.0 - ARM_ACTIVATION_PERCENT);
-
+            double activationAngle = -ARM_START_ANGLE * (1.0 - ARM_ACTIVATION_PERCENT);
             boolean automaticIntakeOn = sequenceOn;
 
-            // Driver 1 has priority over automatic intake.
-
-
-            if (sequenceOn && driver1IntakeOverride) {
-
-                if (sequenceTimer.seconds() >= SEQUENCE_SPINUP_DELAY&intakeMode == 1) {
-                    intakePower = 1.0;
-                } else if (sequenceTimer.seconds() >= SEQUENCE_SPINUP_DELAY&intakeMode == -1) {
-                    intakePower = -1.0;
-                } else {
-                    intakePower = 0.0;
-                }
-
-            } else if (automaticIntakeOn) {
-
-                intakePower = 1.0;
-
-            } else if (sequenceOn) {
-                if(sequenceTimer.seconds() >= SEQUENCE_SPINUP_DELAY){
-                    intakePower = 0.0;
-                }
-
-            } else if (driver1IntakeOverride) {
-
-                if (intakeMode == 1) {
-                    intakePower = 1.0;
-                } else if (intakeMode == -1) {
-                    intakePower = -1.0;
-                } else {
-                    intakePower = 0.0;
-                }
-
-            } else {
-
-                intakePower = 0.0;
+            // Manual intake commands take effect immediately, including during the sequence.
+            double intakePower = automaticIntakeOn ? 1.0 : 0.0;
+            if (driver1IntakeOverride) {
+                intakePower = intakeMode;
             }
             intake.setPower(intakePower);
-            if (Math.abs(transfer.getPower())>=0.1&Math.abs(transfer.getCurrent(CurrentUnit.AMPS))>=3&sequenceOn){
-                transfer.setPower(0);
-            }else{
-                if (sequenceOn){
-                    transfer.setPower(intakePower);
-                }else{
-                    transfer.setPower(intakePower*0.5);
-                }
 
+            // =====================================
+            // ARM SERVO
+            // =====================================
+
+            // Open during the automatic sequence or when clearing the intake in reverse.
+            boolean armShouldOpen = sequenceOn || intakePower < 0.0;
+            double previousArmAngle = armAngle;
+
+            if (armShouldOpen) {
+                armAngle = Math.min(ARM_OPEN_ANGLE, armAngle + ARM_SPEED * elapsedTime);
+            } else {
+                armAngle = Math.max(-ARM_MAX_CCW_ANGLE, armAngle - ARM_SPEED * elapsedTime);
             }
+
+            double armPosition = Math.min(1.0, Math.max(0.0,
+                    ARM_REFERENCE_POSITION + armAngle / ARM_SERVO_RANGE));
+            arm.setPosition(armPosition);
+
+            // This servo has no measured-position input. Let the final command settle.
+            if (!armShouldOpen || previousArmAngle < ARM_OPEN_ANGLE) {
+                armOpenTimer.reset();
+            }
+
+            boolean armReadyForTransfer = armShouldOpen && armAngle >= ARM_OPEN_ANGLE
+                    && armOpenTimer.seconds() >= ARM_OPEN_SETTLE_SECONDS;
 
             // =====================================
             // FLYWHEEL POWER
             // =====================================
+
             if (flywheelon || sequenceOn) {
                 calculatedRpm = interpolateAngle(calculateDistance(
                         xcoords, ycoords, targetHiveX, targetHiveY
                 ));
                 flywheeltargetrpm = calculatedRpm;
 
-                // After the delay, boost to maximum RPM for the rest of the sequence.
-                if (sequenceOn && sequenceTimer.seconds() >= FLYWHEEL_BOOST_DELAY) {
-                    flywheeltargetrpm = Math.min(Math.pow(calculatedRpm/6000,0.1)*calculatedRpm*boostMultiplier,6000);
+                // Boost when the arm is open and the sequence can feed.
+                if (sequenceOn && armReadyForTransfer) {
+                    flywheeltargetrpm = Math.pow((calculatedRpm/6000),0.2)*6000;
                 }
             } else {
                 flywheeltargetrpm = 0;
@@ -499,141 +455,54 @@ public class TeleOp1 extends LinearOpMode {
             flywheel.setVelocity(flywheelvelocitytps);
 
             // =====================================
-            // DRIVER 2 - AUTOMATIC ARM SERVO
+            // TRANSFER
             // =====================================
 
-            activationAngle =
-                    -ARM_START_ANGLE * (1.0 - ARM_ACTIVATION_PERCENT);
-
-// Open the gate whenever the intake is reversing.
-            if (intakePower < 0) {
-                armAngle = 9.0;
-            } else if (sequenceOn) {
-
-                if ( armAngle < 0.0) {
-                    armAngle = Math.min(9.0, armAngle + ARM_SPEED * elapsedTime);
-                }
-
-            } else {
-
-                // Return to original starting position.
-                if (armAngle > -ARM_START_ANGLE) {
-                    armAngle = Math.max(-ARM_START_ANGLE, armAngle - ARM_SPEED * elapsedTime);
-                }
+            double transferPower = 0.0;
+            if (armReadyForTransfer) {
+                transferPower = sequenceOn ? intakePower : intakePower * 0.5;
             }
 
-// Keep arm within its limits.
-            armAngle = Math.max(
-                    -ARM_MAX_CCW_ANGLE,
-                    Math.min(0.0, armAngle)
-            );
+            if (sequenceOn &&
+                    Math.abs(transfer.getPower()) >= 0.1 &&
+                    Math.abs(transfer.getCurrent(CurrentUnit.AMPS)) >= 3) {
+                transferPower = 0.0;
+            }
 
-            double armPosition = Math.min(1.0, Math.max(
-                    0.0,
-                    ARM_REFERENCE_POSITION + (armAngle / ARM_SERVO_RANGE)
-            ));
-
-            arm.setPosition(armPosition);
-            // =====================================
-            // ELC ABSOLUTE ENCODER
-            // =====================================
-
-
-            double elcVoltage = elc.getVoltage();
-            double elcAngle = (elcVoltage / 3.3) * 360.0;
-            double previousRawAngle = ((totalEncoderMovement % 360.0) + 360.0) % 360.0;
-            double delta = elcAngle - previousRawAngle;
-
-            if (delta > 180.0) delta -= 360.0;
-            else if (delta < -180.0) delta += 360.0;
-
-// Accumulate total encoder movement
-            totalEncoderMovement += delta;
-
-// Calculate turret displacement relative to startup
-            turretAngle = (totalEncoderMovement - initialElcAngle) / -2.75;
+            transfer.setPower(transferPower);
 
             // =====================================
-            // DRIVER 2 - TURRET
+            // TURRET
             // =====================================
-            //this is to choose the location of the target
-            if(ycoords<96){
+
+            int elcTicks = readElcTicks() - initialElcTicks;
+            double turretAngle = turretDegrees(elcTicks);
+
+            if (ycoords < 96) {
                 targetHiveX = hiveX[0];
                 targetHiveY = hiveY[0];
-            }else{
+            } else {
                 targetHiveX = hiveX[1];
                 targetHiveY = hiveY[1];
             }
-            targetTurretAngle = calculateTurretAngle(
+            double targetTurretAngle = calculateTurretAngle(
                     xcoords, ycoords, heading, targetHiveX, targetHiveY
             );
 
-// Normalize current angle for determining its region
-            double wrappedTurretAngle =
-                    ((turretAngle + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+            // Use a direct angle difference to preserve the existing travel behavior.
+            double turretError = targetTurretAngle - turretAngle;
 
-// Select a route only when no special route is currently active
-            if (turretRouteDirection == 0) {
-
-                if (wrappedTurretAngle > 90 && targetTurretAngle < -90) {
-                    turretRouteDirection = -1;
-                }
-                else if (wrappedTurretAngle < -90 && targetTurretAngle > 90) {
-                    turretRouteDirection = 1;
-                }
-            }
-
-            double adjustedTargetAngle;
-
-// Forced negative rotation
-            if (turretRouteDirection == -1) {
-
-                double rotations = Math.floor(
-                        (turretAngle - targetTurretAngle) / 360.0
-                );
-
-                adjustedTargetAngle = targetTurretAngle + rotations * 360.0;
-            }
-
-// Forced positive rotation
-            else if (turretRouteDirection == 1) {
-
-                double rotations = Math.ceil(
-                        (turretAngle - targetTurretAngle) / 360.0
-                );
-
-                adjustedTargetAngle = targetTurretAngle + rotations * 360.0;
-            }
-
-// Normal shortest-path behavior
-            else {
-
-                double rotations = Math.round(
-                        (turretAngle - targetTurretAngle) / 360.0
-                );
-
-                adjustedTargetAngle = targetTurretAngle + rotations * 360.0;
-            }
-
-            double turretError = adjustedTargetAngle - turretAngle;
-
-// Release the route lock once the target is reached
-            if (Math.abs(turretError) < 1.5) {
-                turretRouteDirection = 0;
-                turret.setPower(0);
-            }
-            else {
-
-                turretSpeed = Math.max(0.1, Math.min(1.0,
+            // Block outward motion at the travel limits and brake within 1.5 degrees.
+            boolean movingPastLimit =
+                    (turretAngle >= TURRET_MAX_ANGLE && turretError > 0.0)
+                            || (turretAngle <= TURRET_MIN_ANGLE && turretError < 0.0);
+            double turretPower = 0.0;
+            if (!movingPastLimit && Math.abs(turretError) >= 2) {
+                double powerMagnitude = Math.max(0.1, Math.min(TURRET_MAX_POWER,
                         Math.abs(turretError) / 60.0));
-
-                turret.setPower(Math.signum(turretError) * turretSpeed);
+                turretPower = Math.copySign(powerMagnitude, turretError);
             }
-            //flywheel.setVelocity(6000*flywheelcpr/60);
-
-
-            //turret.setPower(turretInput * TURRET_POWER);
-
+            turret.setPower(turretPower);
 
             // =====================================
             // TELEMETRY
@@ -647,10 +516,9 @@ public class TeleOp1 extends LinearOpMode {
             telemetry.addData("Left Back", leftBackPower);
             telemetry.addData("Right Back", rightBackPower);
             telemetry.addData("Right Front", rightFrontPower);
-            telemetry.addData("Left Front", leftBackPower);
+            telemetry.addData("Left Front", leftFrontPower);
             telemetry.addData("Sequence", sequenceOn ? "ON" : "OFF");
-            telemetry.addData("Automatic Intake",
-                    automaticIntakeOn ? "ON" : "OFF");
+            telemetry.addData("Automatic Intake", automaticIntakeOn ? "ON" : "OFF");
 
             telemetry.addData("Flywheel", flywheelon ? "ON" : "OFF");
             telemetry.addData("Flywheel Target RPM", "%.1f", flywheeltargetrpm);
@@ -663,38 +531,29 @@ public class TeleOp1 extends LinearOpMode {
             telemetry.addData("Arm Angle", "%.1f", armAngle);
             telemetry.addData("Arm Position", "%.4f", armPosition);
             telemetry.addData("Activation Angle", "%.1f", activationAngle);
+            telemetry.addData("Arm Ready for Transfer", armReadyForTransfer);
+            telemetry.addData("Transfer Power", "%.2f", transferPower);
 
             telemetry.addData("Turret Power", "%.2f", turret.getPower());
-            telemetry.addData("ELC Voltage", "%.3f V", elcVoltage);
-            telemetry.addData("ELC Angle", "%.2f degrees", elcAngle);
-            telemetry.addData("Initial Voltage", initialElcAngle);
-            telemetry.addData("Current Voltage", elc.getVoltage());
-            telemetry.addData("Raw ELC Angle",
-                    (elc.getVoltage() / 3.3) * 360.0);
-            telemetry.addData("ELC Difference", elcAngle);
-            telemetry.addData("Turret Angle", turretAngle);
-            telemetry.addData("Target Turret Angle", targetTurretAngle);
-            telemetry.addData("Turret Speed", turretSpeed);
-            telemetry.addData("Calculated Distance", calculateDistance(xcoords,ycoords,targetHiveX,targetHiveY));
+            telemetry.addData("ELC ticks since START", elcTicks);
+            telemetry.addData("Turret Angle", "%.2f deg", turretAngle);
+            telemetry.addData("Target Turret Angle", "%.2f deg", targetTurretAngle);
+            telemetry.addData("Turret Speed", "%.2f", Math.abs(turretPower));
+            telemetry.addData("Calculated Distance",
+                    calculateDistance(xcoords, ycoords, targetHiveX, targetHiveY));
             telemetry.addData("Calculated RPM", calculatedRpm);
             telemetry.addData("Interpolate Function Test", interpolateAngle(56));
 
-
             telemetry.addData("Transfer Friction", transfer.getCurrent(CurrentUnit.AMPS));
 
-            telemetry.addData("X (inches)",
-                    xcoords);
-
-            telemetry.addData("Y (inches)",
-                    ycoords);
-
-            telemetry.addData("Heading (degrees)",
-                    heading);
+            telemetry.addData("X (inches)", xcoords);
+            telemetry.addData("Y (inches)", ycoords);
+            telemetry.addData("Heading (degrees)", heading);
 
             telemetry.update();
         }
 
-        // Stop motors when OpMode ends
+        // Stop motors when OpMode ends.
         leftFrontDrive.setPower(0.0);
         leftBackDrive.setPower(0.0);
         rightFrontDrive.setPower(0.0);
@@ -705,7 +564,17 @@ public class TeleOp1 extends LinearOpMode {
         flywheel.setPower(0.0);
         turret.setPower(0.0);
     }
-    // Calculate the turret's desired angle
+
+    private int readElcTicks() {
+        // Read the raw hub count so the motor's REVERSE setting does not flip it again.
+        return turret.getController().getMotorCurrentPosition(turret.getPortNumber());
+    }
+
+    private static double turretDegrees(int elcTicks) {
+        return ELC_DIRECTION * elcTicks * (360) / (2.75 * 4000);
+    }
+
+    // Calculate the turret's desired angle.
     public static double calculateTurretAngle(
             double robotX,
             double robotY,
@@ -713,20 +582,15 @@ public class TeleOp1 extends LinearOpMode {
             double targetX,
             double targetY
     ) {
-
         double dx = targetX - robotX;
         double dy = targetY - robotY;
 
-        // Calculate field-relative bearing
-        double bearing = Math.toDegrees(
-                Math.atan2(dx, dy)
-        );
+        // Calculate field-relative bearing.
+        double bearing = Math.toDegrees(Math.atan2(dx, dy));
 
-        // Convert to robot-relative angle
+        // Convert to robot-relative angle.
         double turretAngle = bearing - robotHeading;
 
-
-        // Keep angle between -180 and +180
         while (turretAngle > 180) {
             turretAngle -= 360;
         }
@@ -738,30 +602,34 @@ public class TeleOp1 extends LinearOpMode {
         return turretAngle;
     }
 
-
-    // Calculate distance from robot to target
     private static double interpolateAngle(double distance) {
-        Map.Entry<Double, Double> lower =SHOT_TABLE.floorEntry(distance);
-        Map.Entry<Double, Double> upper =SHOT_TABLE.ceilingEntry(distance);
-        if (lower == null)
+        Map.Entry<Double, Double> lower = SHOT_TABLE.floorEntry(distance);
+        Map.Entry<Double, Double> upper = SHOT_TABLE.ceilingEntry(distance);
+
+        if (lower == null) {
             return SHOT_TABLE.firstEntry().getValue();
-        if (upper == null)
+        }
+        if (upper == null) {
             return SHOT_TABLE.lastEntry().getValue();
-        if (lower.getKey().equals(upper.getKey()))
+        }
+        if (lower.getKey().equals(upper.getKey())) {
             return lower.getValue();
+        }
+
         double d1 = lower.getKey();
         double a1 = lower.getValue();
         double d2 = upper.getKey();
         double a2 = upper.getValue();
-        return shotMultiplier*(a1 +(distance - d1)* (a2 - a1)/ (d2 - d1));
+
+        return shotMultiplier * (a1 + (distance - d1) * (a2 - a1) / (d2 - d1));
     }
+
     public static double calculateDistance(
             double robotX,
             double robotY,
             double targetX,
             double targetY
     ) {
-
         double dx = targetX - robotX;
         double dy = targetY - robotY;
 
@@ -769,4 +637,3 @@ public class TeleOp1 extends LinearOpMode {
         return distance;
     }
 }
-
